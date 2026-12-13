@@ -29,26 +29,9 @@ permissions:
 
 concurrency:
   group: pages-catalog
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  inspect-provider:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Inspect upstream pagination contract
-        run: |
-          python - <<'PYCODE'
-          import urllib.request,json,time
-          for kind in ('movies','tvshows'):
-              time.sleep(2)
-              try:
-                  req=urllib.request.Request(f'https://vsembed.ru/{kind}/latest/page-1.json',headers={'User-Agent':'Mozilla/5.0 CatalogBuilder/1.1','Accept':'application/json'})
-                  with urllib.request.urlopen(req,timeout=20) as r: doc=json.load(r)
-                  rows=doc.get('result') or doc.get('items') or []
-                  print(json.dumps({'type':kind,'pages':doc.get('pages'),'rows':len(rows),'fields':list(rows[0]) if rows else [],'sample':[{k:v for k,v in row.items() if k in ('imdb_id','time_added','title')} for row in rows[:2]]}),flush=True)
-              except Exception as exc: print(kind,str(exc),flush=True)
-          PYCODE
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -87,9 +70,9 @@ jobs:
       - name: Read currently published catalog metadata
         run: |
           mkdir -p .catalog-work
-          curl --fail --silent --show-error --location --max-time 30 \
+          curl --retry 2 --retry-delay 10 --fail --silent --show-error --location --max-time 30 \
             https://bebe2007.github.io/filme/data/meta.json \
-            -o .catalog-work/previous-meta.json || true
+            -o .catalog-work/previous-meta.json
 
       - name: Test presentation feeds
         run: python -m unittest discover -s scripts -p 'test_*.py'
@@ -143,24 +126,23 @@ jobs:
               assert isinstance(latest.get("items"), list) and latest["items"]
 
           previous_path = Path(".catalog-work/previous-meta.json")
-          if previous_path.exists() and previous_path.stat().st_size:
-              try:
-                  previous = json.loads(previous_path.read_text(encoding="utf-8"))
-              except Exception as exc:
-                  print(f"Nu pot valida meta anterior: {exc}")
-              else:
-                  for key in ("movies", "tv"):
-                      old = int(previous.get(key) or 0)
-                      new = int(meta.get(key) or 0)
-                      if old >= 100 and new < old * 0.50:
-                          raise AssertionError(
-                              f"Catalog suspect pentru {key}: {new} vs {old} anterior (<50%). Deploy oprit."
-                          )
-
+          if not previous_path.is_file() or not previous_path.stat().st_size:
+              raise ValueError("Lipsește referința catalogului publicat")
+          previous = json.loads(previous_path.read_text(encoding="utf-8"))
+          for key in ("movies", "tv"):
+              old = int(previous[key])
+              if old >= 100 and int(meta[key]) < old * 0.50:
+                  raise ValueError(f"Catalog suspect pentru {key}. Deploy oprit.")
+          if meta["total"] < previous["total"]:
+              raise ValueError("Catalog mai mic decât versiunea publicată. Verificare necesară.")
           status = json.loads(Path("public/data/provider-sync-status.json").read_text())
           assert all(r['complete'] and not r['unresolved'] for r in status.values()), status
           assert meta['episodes'] == meta['provider_episodes']
           manifest = json.loads(Path('public/data/sync/manifest.json').read_text())
+          for field in ("movies", "tv", "total"):
+              assert manifest[field] == meta[field], field
+          assert manifest["total"] == manifest["movies"] + manifest["tv"]
+          assert set(manifest["files"]) == {f"catalog-v8-{kind}.ndjson.gz" for kind in ("rating","recent","year")}
           import gzip, hashlib
           for name, item in manifest['files'].items():
               path = Path('public/data/sync')/name

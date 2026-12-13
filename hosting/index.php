@@ -24,19 +24,60 @@ if($route==='catalog'){
     $scope=$route==='home'?'all':($route==='tv'?'tv':'movies');$browseDoc=['recent'=>true];
     if($route==='home'){
         $homeFeed=catalog_json('home.json')?:[];
-        $dailyFilters=['adaugate'=>'azi','gen'=>'','de'=>1880,'pana'=>2100,'nota'=>0,'voturi'=>0,'format'=>'','sort'=>'recent','q'=>''];
-        $homeDaily=[];
-        foreach(['movies'=>'filme','tv'=>'seriale'] as $kind=>$parameter){
-            $requested=max(1,min(100000,(int)query_string($parameter,'1')));
-            $filters=$dailyFilters+['tip'=>$kind];
-            $doc=filtered_catalog($filters,$requested,25);
-            if($requested>$doc['pages'])$doc=filtered_catalog($filters,$doc['pages'],25);
-            $homeDaily[$kind]=$doc;
+        // The latest date can differ between movies and series.
+        $zone = new DateTimeZone('Europe/Bucharest');
+        $today = (new DateTimeImmutable('now', $zone))->format('Y-m-d');
+        $file = catalog_release_path('recent');
+        $perPage = 25;
+        $requested = [];
+        foreach (['movies'=>'filme', 'tv'=>'seriale'] as $kind=>$parameter) {
+            $requested[$kind] = max(1, min(100000, (int)query_string($parameter,'1')));
         }
+        $empty = ['items'=>[], 'date'=>'', 'page'=>1, 'pages'=>1, 'total'=>0];
+        $homeDaily = ['movies'=>$empty, 'tv'=>$empty];
+        if (is_file($file) && function_exists('gzopen')) {
+            $key = 'home-latest-v1:'.sha1(json_encode([$file,filemtime($file),$today,$requested,subtitle_filter_active()]));
+            $cached = runtime_cache_get('queries',$key,300);
+            if (isset($cached['value']['movies'],$cached['value']['tv'])) {
+                $homeDaily = $cached['value'];
+            } elseif ($stream = @gzopen($file,'rb')) {
+                $last = ['movies'=>[], 'tv'=>[]];
+                try {
+                    while (($line = gzgets($stream)) !== false) {
+                        $row = json_decode($line,true);
+                        if (!is_array($row) || empty($row[13]) || !preg_match('/^\d{4}-\d{2}-\d{2}T/',$row[13])) continue;
+                        $kind = $row[1]==='tv' ? 'tv' : 'movies';
+                        $doc = &$homeDaily[$kind];
+                        try {
+                            $day = (new DateTimeImmutable($row[13],$zone))->setTimezone($zone)->format('Y-m-d');
+                        } catch (Exception $e) { continue; }
+                        if ($day>$today || $day<$doc['date']) continue;
+                        $item = catalog_row_to_item($row);
+                        if (!is_public_item($item) || title_is_blocked($row[0]) ||
+                            (subtitle_filter_active() && !has_verified_ro_subtitle($row[0]))) continue;
+                        if ($day>$doc['date']) {
+                            $doc = $empty;
+                            $doc['date'] = $day;
+                            $last[$kind] = [];
+                        }
+                        $number = intdiv($doc['total'], $perPage)+1;
+                        if ($number!==$doc['pages']) $last[$kind] = [];
+                        $doc['pages'] = $number;
+                        $last[$kind][] = $item;
+                        if ($number===$requested[$kind]) $doc['items'][] = $item;
+                        $doc['total']++;
+                    }
+                } finally { gzclose($stream); }
+                unset($doc);
+                foreach ($requested as $kind=>$number) {
+                    $homeDaily[$kind]['page'] = min($number,$homeDaily[$kind]['pages']);
+                    if ($number>$homeDaily[$kind]['pages']) $homeDaily[$kind]['items'] = $last[$kind];
+                }
+                runtime_cache_put('queries',$key,$homeDaily,300);
+            }
+        }
+        foreach ($homeDaily as $shelf) remember_title_previews($shelf['items']);
         $ranked=catalog_json('ranked/movies.json')?:[];$homeMovieTop=array_slice(array_values(array_filter((array)($homeFeed['rated_movies']??$ranked['items']??[]),static fn($x)=>(int)($x['votes']??0)>=1000)),0,12);
-        $homeDiscover=home_discover_items(5);
-        $homeFeature=$homeDiscover[0]??null;
-        if($homeFeature){$full=load_title($homeFeature['imdb_id'],'movie');if($full)$homeDiscover[0]=$homeFeature=$full;}
         $items=$homeDaily['movies']['items'];$total=$homeDaily['movies']['total'];$pages=1;
         $heading='Recent adăugate';$subheading='Alege următorul film pentru seara ta.';$canonical=site_url('/');
     }else{

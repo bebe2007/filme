@@ -42,10 +42,11 @@ function write_cache_atomic($cache,$data) {
  try{$tmp=$cache.'.'.bin2hex(random_bytes(6)).'.tmp';}catch(Throwable $e){return false;}
  $ok=@file_put_contents($tmp,$data,LOCK_EX)!==false;if($ok){@chmod($tmp,0600);$ok=@rename($tmp,$cache);}if(!$ok)@unlink($tmp);return $ok;
 }
+require_once dirname(__DIR__,2).'/film-cache-compact/store.php';
 function runtime_cache_get($group,$id,$ttl,$allowStale=false){
  $key='fbm_v15_'.$group.'_'.sha1($id);$row=null;
  if(function_exists('apcu_fetch')){$hit=false;$v=apcu_fetch($key,$hit);if($hit&&is_array($v))$row=$v;}
- if(!$row){$file=cache_dir().'/'.$group.'/'.sha1($id).'.json';$raw=is_file($file)?@file_get_contents($file):false;$row=$raw?json_decode($raw,true):null;}
+ if(!$row){$raw=\FilmCompact\read($group,$id);$row=$raw?json_decode($raw,true):null;}
  if(!is_array($row)||!isset($row['checked_at'])||!array_key_exists('value',$row))return null;
  $age=time()-(int)$row['checked_at'];if($age<0||(!$allowStale&&$age>max(1,(int)$ttl)))return null;
  return $row;
@@ -53,7 +54,7 @@ function runtime_cache_get($group,$id,$ttl,$allowStale=false){
 function runtime_cache_put($group,$id,$value,$ttl){
  $row=['checked_at'=>time(),'value'=>$value];$json=safe_json($row);if(!is_string($json))return false;
  if(function_exists('apcu_store'))@apcu_store('fbm_v15_'.$group.'_'.sha1($id),$row,max(1,(int)$ttl));
- return write_cache_atomic(cache_dir().'/'.$group.'/'.sha1($id).'.json',$json);
+ return \FilmCompact\write($group,$id,$json);
 }
 
 function refresh_url_cache($url,$cache,$lock,$timeout=8) {return fetch_remote_now($url,$timeout);}

@@ -200,6 +200,8 @@ def fetch_json_document(url: str, attempts: int = 4, timeout: int = 30):
         except urllib.error.HTTPError as exc:
             last_exc = exc
             retry_after = 0
+            if exc.code == 403:
+                log("HTTP 403: furnizorul a refuzat accesul. Cererea nu va fi repetată în acest pas.")
             if exc.code == 429:
                 try: retry_after = max(15, int(exc.headers.get('Retry-After', 15)))
                 except (TypeError, ValueError): retry_after = 30
@@ -212,7 +214,7 @@ def fetch_json_document(url: str, attempts: int = 4, timeout: int = 30):
         wait = max(retry_after, min(60, 5 * (2 ** (attempt - 1))))
         log(f"Endpoint JSON indisponibil: {url}: {last_exc}. Reîncerc în {wait}s.")
         time.sleep(wait)
-    log(f"Endpoint JSON indisponibil după {attempts} încercări: {url}: {last_exc}")
+    log(f"Endpoint JSON indisponibil după {attempt} {'încercare' if attempt == 1 else 'încercări'}: {url}: {last_exc}")
     return None
 
 

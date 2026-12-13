@@ -1,0 +1,26 @@
+name: Check published catalog freshness
+on:
+  schedule:
+    - cron: '47 1,7,13,19 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check last published release
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 30 https://bebe2007.github.io/filme/data/sync/manifest.json -o manifest.json
+          python3 - <<'PY'
+          import json
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
+          manifest = json.loads(Path("manifest.json").read_text())
+          generated = datetime.fromisoformat(manifest["generated_at"].replace("Z", "+00:00"))
+          age = datetime.now(timezone.utc) - generated
+          print("Catalog publicat", generated, manifest["total"])
+          if not timedelta(minutes=-5) <= age <= timedelta(hours=12):
+              raise SystemExit("Data catalogului este în viitor sau ultima publicare are peste 12 ore. Verifică Build movie catalog data.")
+          PY
